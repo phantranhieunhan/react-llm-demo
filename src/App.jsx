@@ -1,7 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import OpenAI from "openai";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { useLocalStorage } from "@uidotdev/usehooks";
 
 const openai = new OpenAI({
   baseURL: "http://localhost:5173/api/v1",
@@ -15,39 +16,95 @@ function isBotMessage(chatMessage) {
 
 function App() {
   const [message, setMessage] = useState("");
-  const [chatHistory, setChatHistory] = useState(
-    JSON.parse(localStorage.getItem("chatHistory")) || []
-  );
-
-  useEffect(() => {
-    localStorage.setItem("chatHistory", JSON.stringify(chatHistory));
-  }, [chatHistory]);
+  const [chatHistory, setChatHistory] = useLocalStorage("chatHistory", []);
+  const [generatingBotMessage, setGeneratingBotMessage] = useState({
+    role: "assistant",
+    content: "",
+  });
 
   const submitForm = async (e) => {
     e.preventDefault();
     if (!message.trim()) return;
-    setMessage("");
 
     const userMessage = { role: "user", content: message };
-    const waitingBotMessage = {
+    setGeneratingBotMessage({
       role: "assistant",
       content: "⏳ Vui lòng chờ bot trả lời...",
-    };
-
-    setChatHistory((prev) => [...prev, userMessage, waitingBotMessage]);
-
-    const chatCompletion = await openai.chat.completions.create({
-      messages: [...chatHistory, userMessage],
-      model: "openai/gpt-oss-20b",
-      stream: true,
     });
 
-    let response = "";
-    for await (const chunk of chatCompletion) {
-      response += chunk.choices[0]?.delta?.content || "";
-      const botMessage = { role: "assistant", content: response };
-      setChatHistory((prev) => [...prev.slice(0, -1), botMessage]);
+    // build local history snapshot
+    const baseHistory = [...chatHistory, userMessage];
+    setChatHistory(baseHistory);
+    setMessage("");
+
+    // call API with correct messages (no placeholder)
+    try {
+      const chatCompletion = await openai.chat.completions.create({
+        messages: baseHistory,
+        model: "openai/gpt-oss-20b",
+        stream: true,
+      });
+
+      setGeneratingBotMessage({
+        role: "assistant",
+        content: "",
+      });
+      let content = "";
+      for await (const chunk of chatCompletion) {
+        content += chunk.choices[0]?.delta?.content || "";
+
+        // update using baseHistory to maintain full history
+        setGeneratingBotMessage({
+          role: "assistant",
+          content: content,
+        });
+      }
+
+      setChatHistory([
+        ...baseHistory,
+        {
+          role: "assistant",
+          content: content,
+        },
+      ]);
+      setGeneratingBotMessage({
+        role: "assistant",
+        content: "",
+      });
+    } catch {
+      setGeneratingBotMessage({
+        role: "assistant",
+        content: "X Lỗi khi gọi API",
+      });
     }
+  };
+
+  const resetHistory = () => {
+    setChatHistory([]);
+  };
+
+  const generateMessage = (chatMessage, index) => {
+    return (
+      <div
+        key={index}
+        className={`mb-2 ${
+          isBotMessage(chatMessage) ? "text-left" : "text-right"
+        }`}
+      >
+        <p className="text-gray-500 text-xs mb-1">
+          {isBotMessage(chatMessage) ? "🤖 Bot" : "🙋‍♂️ You"}
+        </p>
+        <div
+          className={`p-3 rounded-2xl inline-block max-w-[80%] ${
+            isBotMessage(chatMessage) ? "bg-green-100" : "bg-blue-100"
+          }`}
+        >
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>
+            {chatMessage.content}
+          </ReactMarkdown>
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -71,30 +128,19 @@ function App() {
           >
             Gửi
           </button>
+          <button
+            type="button"
+            className="bg-red-500 text-white px-4 py-2 rounded-r hover:bg-red-600"
+            onClick={resetHistory}
+          >
+            Reset
+          </button>
         </form>
 
         <div className="flex-grow overflow-y-auto mt-4 bg-white rounded shadow p-4 space-y-4">
-          {chatHistory.map((chatMessage, i) => (
-            <div
-              key={i}
-              className={`mb-2 ${
-                isBotMessage(chatMessage) ? "text-left" : "text-right"
-              }`}
-            >
-              <p className="text-gray-500 text-xs mb-1">
-                {isBotMessage(chatMessage) ? "🤖 Bot" : "🙋‍♂️ You"}
-              </p>
-              <div
-                className={`p-3 rounded-2xl inline-block max-w-[80%] ${
-                  isBotMessage(chatMessage) ? "bg-green-100" : "bg-blue-100"
-                }`}
-              >
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                  {chatMessage.content}
-                </ReactMarkdown>
-              </div>
-            </div>
-          ))}
+          {chatHistory.map((chatMessage, i) => generateMessage(chatMessage, i))}
+          {generatingBotMessage.content &&
+            generateMessage(generatingBotMessage, chatHistory.length)}
         </div>
       </div>
     </div>
